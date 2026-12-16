@@ -53,7 +53,7 @@ ____  _____ _____ _     _____ _____ _____ _____ ____ _   _
  | |_) |  _| |  _| | |     / / | |_  |  _|   | || |   | |_| |
  |  _ <| |___| |___| |___ / /_ |  _| | |___  | || |___|  _  |
  |_| \_\_____|_____|_____/____||_|   |_____| |_| \____|_| |_|
-     Terminal Instagram Reel & Spotify Downloader (WAV + Art)
+     Terminal Instagram Reel & Spotify Downloader (WAV / MP3)
 EOF
 }
 
@@ -75,7 +75,7 @@ INSTAGRAM MODES (defaults to --video; ignored for Spotify):
   --both              Save both MP4 video and WAV audio
 
 SPOTIFY BEHAVIOR (automatic when pasting a Spotify track link):
-  Automatically downloads the song as 16-bit WAV + saves the album cover (.jpg)
+  Downloads the song as MP3 with embedded album cover (no separate image)
 
 OPTIONS:
   --out <dir>         Save to a custom folder for this download only
@@ -107,7 +107,7 @@ if [[ $# -eq 0 ]]; then
 
   MODE="video"
   if [[ "$INPUT_URL" =~ open\.spotify\.com ]]; then
-    echo "  -> Spotify link detected (will save 16-bit WAV + album cover)."
+    echo "  -> Spotify link detected (will save MP3 with embedded album cover)."
   else
     read -r -p "Choose format [1=video, 2=audio, 3=both] (default 1): " FORMAT_CHOICE
     case "$FORMAT_CHOICE" in

@@ -234,11 +234,11 @@ def convert_to_wav(source_path: Path, output_wav_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# SPOTIFY PIPELINE (Metadata + Album Cover + Audio)
+# SPOTIFY PIPELINE (MP3 with Embedded Album Cover)
 # ---------------------------------------------------------------------------
 
 def fetch_spotify_metadata(spotify_url: str) -> dict:
-    """Extract track title, artist, and high-res album cover URL from Spotify without API keys."""
+    """Extract track title, artist, and album cover URL from Spotify without API keys."""
     clean_url = spotify_url.split("?")[0]
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
@@ -246,7 +246,6 @@ def fetch_spotify_metadata(spotify_url: str) -> dict:
     artist = ""
     cover_url = ""
 
-    # 1. Fetch oEmbed JSON (reliable track title + thumbnail)
     oembed_api = f"https://open.spotify.com/oembed?url={urllib.parse.quote(clean_url, safe='')}"
     try:
         req = urllib.request.Request(oembed_api, headers=headers)
@@ -257,7 +256,6 @@ def fetch_spotify_metadata(spotify_url: str) -> dict:
     except Exception as exc:
         write_log("WARN", f"Spotify oEmbed lookup issue: {exc}")
 
-    # 2. Fetch track page OpenGraph tags for artist name & highest-res cover art
     try:
         req = urllib.request.Request(clean_url, headers=headers)
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -272,7 +270,6 @@ def fetch_spotify_metadata(spotify_url: str) -> dict:
         if og_image:
             cover_url = html.unescape(og_image.group(1)).strip()
         if og_desc:
-            # Format is typically: "Artist · Album · Song · Year" or "Listen to X on Spotify. Artist · Song · Year"
             desc = html.unescape(og_desc.group(1)).strip()
             parts = [p.strip() for p in desc.split("·") if p.strip()]
             if parts:
@@ -292,8 +289,66 @@ def fetch_spotify_metadata(spotify_url: str) -> dict:
     }
 
 
-def download_spotify_track(spotify_url: str, spotify_dir: Path) -> tuple[Path, Path | None]:
-    """Download Spotify song as 16-bit WAV + save its album cover JPG."""
+def encode_mp3_with_cover(
+    source_audio: Path,
+    output_mp3: Path,
+    cover_path: Path | None = None,
+    title: str = "",
+    artist: str = "",
+) -> Path:
+    """Encode audio to 320 kbps MP3 and embed album art + basic ID3 tags directly in the file."""
+    output_mp3.parent.mkdir(parents=True, exist_ok=True)
+    has_cover = bool(cover_path and cover_path.exists() and cover_path.stat().st_size > 0)
+
+    cmd = ["ffmpeg", "-y", "-i", str(source_audio)]
+    if has_cover:
+        cmd.extend(["-i", str(cover_path)])
+
+    cmd.extend(["-map", "0:a"])
+    if has_cover:
+        cmd.extend([
+            "-map", "1:v",
+            "-c:v", "mjpeg",
+            "-disposition:v:0", "attached_pic",
+            "-metadata:s:v", "title=Album cover",
+            "-metadata:s:v", "comment=Cover (front)",
+        ])
+
+    cmd.extend(["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"])
+
+    if title:
+        cmd.extend(["-metadata", f"title={title}"])
+    if artist:
+        cmd.extend(["-metadata", f"artist={artist}"])
+
+    cmd.append(str(output_mp3))
+
+    try:
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("FFmpeg not found. Verify FFmpeg is installed and available in PATH.") from exc
+    except subprocess.TimeoutExpired as exc:
+        output_mp3.unlink(missing_ok=True)
+        raise RuntimeError("FFmpeg timed out while encoding MP3.") from exc
+
+    if result.returncode != 0 or not output_mp3.exists() or output_mp3.stat().st_size == 0:
+        output_mp3.unlink(missing_ok=True)
+        write_log("FFMPEG_STDERR", result.stderr or "(empty stderr)")
+        raise RuntimeError("FFmpeg MP3 encoding failed. Check logs/download.log for details.")
+
+    return output_mp3
+
+
+def download_spotify_track(spotify_url: str, spotify_dir: Path) -> Path:
+    """Download Spotify song as an MP3 with embedded album cover (no separate image kept)."""
     spotify_dir.mkdir(parents=True, exist_ok=True)
 
     print_status("INFO", "Fetching Spotify track info and album art...")
@@ -306,26 +361,21 @@ def download_spotify_track(spotify_url: str, spotify_dir: Path) -> tuple[Path, P
     safe_base = sanitize_filename(display_name)
     print_status("FOUND", f"Track: \"{display_name}\"")
 
-    # Download high-res album cover image
-    cover_path: Path | None = None
+    temp_cover = spotify_dir / f".tmp_{safe_base}_cover.jpg"
+    cover_ready: Path | None = None
     if cover_url:
-        cover_path = spotify_dir / f"{safe_base}_cover.jpg"
         try:
             req = urllib.request.Request(
                 cover_url,
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
-                cover_path.write_bytes(resp.read())
-            if cover_path.exists() and cover_path.stat().st_size > 0:
-                print_status("COVER", f"Album art saved -> {cover_path.name} ({format_size(cover_path.stat().st_size)})")
-            else:
-                cover_path = None
+                temp_cover.write_bytes(resp.read())
+            if temp_cover.exists() and temp_cover.stat().st_size > 0:
+                cover_ready = temp_cover
         except Exception as exc:
-            write_log("WARN", f"Could not download album cover: {exc}")
-            cover_path = None
+            write_log("WARN", f"Could not fetch cover art for embedding: {exc}")
 
-    # Search and fetch best audio stream via yt-dlp
     search_query = f"ytsearch1:{display_name} audio"
     temp_template = str(spotify_dir / f".tmp_{safe_base}.%(ext)s")
 
@@ -350,22 +400,35 @@ def download_spotify_track(spotify_url: str, spotify_dir: Path) -> tuple[Path, P
             entry = entries[0]
             temp_audio = Path(ydl.prepare_filename(entry))
     except DownloadError as exc:
+        temp_cover.unlink(missing_ok=True)
         raise RuntimeError(f"Audio search/download failed: {exc}") from exc
 
     if not temp_audio.exists():
         matches = list(spotify_dir.glob(f".tmp_{safe_base}.*"))
+        matches = [m for m in matches if not m.name.endswith("_cover.jpg")]
         if matches:
             temp_audio = matches[0]
         else:
+            temp_cover.unlink(missing_ok=True)
             raise FileNotFoundError("Temporary audio stream was not created.")
 
-    final_wav = spotify_dir / f"{safe_base}.wav"
+    final_mp3 = spotify_dir / f"{safe_base}.mp3"
+    print_status("CONVERT", "Encoding 320 kbps MP3 and embedding album cover...")
     try:
-        convert_to_wav(temp_audio, final_wav)
+        encode_mp3_with_cover(
+            source_audio=temp_audio,
+            output_mp3=final_mp3,
+            cover_path=cover_ready,
+            title=title,
+            artist=artist,
+        )
     finally:
         temp_audio.unlink(missing_ok=True)
+        temp_cover.unlink(missing_ok=True)
 
-    return final_wav, cover_path
+    size_str = format_size(final_mp3.stat().st_size)
+    print_status("SAVED", f"MP3 ready -> {final_mp3.name} ({size_str})")
+    return final_mp3
 
 
 # ---------------------------------------------------------------------------
@@ -408,7 +471,7 @@ def main() -> int:
     if platform == "instagram":
         print(f"  Mode       : {args.mode.upper()}")
     elif platform == "spotify":
-        print("  Mode       : AUDIO (WAV) + ALBUM COVER")
+        print("  Mode       : MP3 (WITH EMBEDDED COVER)")
     print(f"  Save Folder: {make_clickable_path(base_out)}  (Ctrl+Click to open)")
     if args.browser and platform == "instagram":
         print(f"  Cookies    : {args.browser}")
@@ -458,11 +521,9 @@ def main() -> int:
             print("[Step 1/2] Validating URL")
             print_status("OK", "Spotify track link detected.\n")
 
-            print("[Step 2/2] Fetching Track, Album Cover & Converting to WAV")
-            wav_path, cover_path = download_spotify_track(args.url, spotify_dir)
-            saved_files.append(("WAV Audio", wav_path))
-            if cover_path:
-                saved_files.append(("Cover Art", cover_path))
+            print("[Step 2/2] Fetching Track & Encoding MP3 with Cover")
+            mp3_path = download_spotify_track(args.url, spotify_dir)
+            saved_files.append(("MP3 Track", mp3_path))
             print("")
 
         print("============================================================")
