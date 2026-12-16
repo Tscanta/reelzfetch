@@ -53,7 +53,7 @@ ____  _____ _____ _     _____ _____ _____ _____ ____ _   _
  | |_) |  _| |  _| | |     / / | |_  |  _|   | || |   | |_| |
  |  _ <| |___| |___| |___ / /_ |  _| | |___  | || |___|  _  |
  |_| \_\_____|_____|_____/____||_|   |_____| |_| \____|_| |_|
-        Terminal Instagram Reel Downloader & WAV Converter
+     Terminal Instagram Reel & Spotify Downloader (WAV + Art)
 EOF
 }
 
@@ -67,24 +67,27 @@ CURRENT DOWNLOAD FOLDER:
   $current_dir
 
 HOW TO RUN IT:
-  reelzfetch "<INSTAGRAM_REEL_URL>" [MODE] [OPTIONS]
+  reelzfetch "<INSTAGRAM_OR_SPOTIFY_URL>" [OPTIONS]
 
-MODES (defaults to --video):
-  --video             Download the Reel as an MP4 video
-  --audio             Extract audio and save as a WAV file
+INSTAGRAM MODES (defaults to --video; ignored for Spotify):
+  --video             Download Reel as MP4 video
+  --audio             Extract Reel audio as 16-bit WAV
   --both              Save both MP4 video and WAV audio
+
+SPOTIFY BEHAVIOR (automatic when pasting a Spotify track link):
+  Automatically downloads the song as 16-bit WAV + saves the album cover (.jpg)
 
 OPTIONS:
   --out <dir>         Save to a custom folder for this download only
   --set-dir <dir>     Set a new permanent default download folder
-  --browser <name>    Use browser cookies (chrome, firefox, edge)
+  --browser <name>    Use browser cookies for Instagram (chrome, firefox, edge)
   --force             Re-download even if Reel ID is already in archive.txt
   -h, --help          Show this banner and usage guide
 
 EXAMPLES:
   reelzfetch "https://www.instagram.com/reel/ABC123xyz/" --audio
-  reelzfetch "https://www.instagram.com/reel/ABC123xyz/" --both --out "D:\Music\Reels"
-  reelzfetch --set-dir "D:\Downloads\Instagram"
+  reelzfetch "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+  reelzfetch --set-dir "D:\Downloads\Media"
 
 EOF
 }
@@ -97,17 +100,22 @@ fi
 # Interactive mode when launched with no arguments
 if [[ $# -eq 0 ]]; then
   print_usage
-  read -r -p "Paste Instagram Reel URL (or press Enter to exit): " INPUT_URL
+  read -r -p "Paste Instagram or Spotify URL (or press Enter to exit): " INPUT_URL
   if [[ -z "${INPUT_URL// }" ]]; then
     exit 0
   fi
 
-  read -r -p "Choose format [1=video, 2=audio, 3=both] (default 1): " FORMAT_CHOICE
-  case "$FORMAT_CHOICE" in
-    2|audio) MODE="audio" ;;
-    3|both)  MODE="both" ;;
-    *)       MODE="video" ;;
-  esac
+  MODE="video"
+  if [[ "$INPUT_URL" =~ open\.spotify\.com ]]; then
+    echo "  -> Spotify link detected (will save 16-bit WAV + album cover)."
+  else
+    read -r -p "Choose format [1=video, 2=audio, 3=both] (default 1): " FORMAT_CHOICE
+    case "$FORMAT_CHOICE" in
+      2|audio) MODE="audio" ;;
+      3|both)  MODE="both" ;;
+      *)       MODE="video" ;;
+    esac
+  fi
 
   read -r -p "Custom save folder (press Enter to keep current default): " CUSTOM_PATH
 
@@ -187,7 +195,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$URL" && -z "$SET_DIR" ]]; then
-  echo "[ERROR] Missing Instagram Reel URL."
+  echo "[ERROR] Missing Instagram or Spotify URL."
   print_usage
   exit 1
 fi
